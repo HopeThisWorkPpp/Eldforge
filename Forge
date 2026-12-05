@@ -1185,7 +1185,22 @@ end)
 -- ══════════════════════════════════
 -- GUI BUILDER
 -- ══════════════════════════════════
-local sg = Instance.new("ScreenGui", gethui and gethui() or lp.PlayerGui)
+local guiParent = (function()
+    if syn and syn.protect_gui then
+        local g = Instance.new("ScreenGui")
+        syn.protect_gui(g)
+        g.Parent = game.CoreGui
+        return g
+    elseif gethui then
+        return gethui()
+    elseif cloneref then
+        return cloneref(game:GetService("CoreGui"))
+    else
+        return lp.PlayerGui
+    end
+end)()
+
+local sg = Instance.new("ScreenGui", guiParent)
 sg.Name           = "EldforgeHub_v2"
 sg.ResetOnSpawn   = false
 sg.IgnoreGuiInset = true
