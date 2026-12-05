@@ -1,1584 +1,589 @@
--- ══════════════════════════════════════════════════════════════════
---  ELDFORGE MEGA HUB v2.0
---  Modules: Combat · Farm · Movement · ESP · TP · Profession
---           Guild · Anti-Cheat Bypass · Webhooks · UI · Alerts
--- ══════════════════════════════════════════════════════════════════
+--==================================================================
+--  ELDFORGE — FARM SUITE v2  (executor script)
+--  Targets by monster name + level bracket, collects real nodes,
+--  ESP, auto-quest. Tune in the menu; Debug dumps live names.
+--==================================================================
+if getgenv().EldforgeFarm then pcall(function() getgenv().EldforgeFarm:Destroy() end) end
 
-local Players      = game:GetService("Players")
-local RunService   = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UIS          = game:GetService("UserInputService")
-local HTTP         = game:GetService("HttpService")
-local Lighting     = game:GetService("Lighting")
-local WS           = game:GetService("Workspace")
-local RepS         = game:GetService("ReplicatedStorage")
+-- level brackets keyed to the Trello monster list / zones
+local TIERS = {
+	{ label = "1-9",   zone = "Hearthvale",       names = {"slime","raccoon","calf"} },
+	{ label = "10-18", zone = "meadows/warrens",  names = {"boar","wolf","buffalo","goblin","tiger","bear"} },
+	{ label = "18-27", zone = "Viperstone Reach", names = {"scorpion","centipede","bandit"} },
+	{ label = "30-40", zone = "Gloomfen Marsh",   names = {"mosquito","mantis","bog toad","lizard","mire ape","marsh croc"} },
+	{ label = "42-48", zone = "Bonegrave Crypt",  names = {"spider","elite spider"} },
+}
+local BOSSES = {"stag king","mossback","goblin warlord","greyhowl","great centipede","bloodmother","hydra","werebear","wandering colossus","magma dragon","skeleton king"}
 
-local lp           = Players.LocalPlayer
-local cam          = WS.CurrentCamera
-local char         = lp.Character or lp.CharacterAdded:Wait()
-local mouse        = lp:GetMouse()
-
--- ══════════════════════════════════
--- WEBHOOK CONFIG (fill yours in)
--- ══════════════════════════════════
-local WEBHOOKS = {
-    Boss     = "",   -- paste discord webhook URL
-    Loot     = "",
-    Quest    = "",
-    Level    = "",
-    Death    = "",
-    RareDrop = "",
+local CONFIG = {
+	FriendlyNames = {
+		"bram","lion brando","sutz","anselm","marla","tobin","nils","barnaby","edda","lethe",
+		"mara vex","pip","dorn","bjorn","mossgrove","corvin","hesper","tamsin","greer","quill",
+		"guildmaster","blacksmith","shopper","stable master","netmender","lanternwright",
+		"memory keeper","vault keeper","apprentice","fortune","crow","mentor","trainer",
+		"guard","merchant","villager","banker","board","sign","portal","npc","dummy","quest","healer",
+	},
+	CollectNames = {
+		"vein","ore","oak","pine","elderwood","ancient","log","driftwood","stone","rock","moss",
+		"vitalcap","honeycomb","pineroot","glowcap","emberthorn","cotton","chest","crate","barrel",
+		"gem","shard","fish",
+	},
+	QuestNames = {"quest","board","bounty","contract","turn in","turnin","accept","promotion","guild"},
+	ScanInterval   = 0.7,
+	MaxCollectDist = 400,
+	AttackDelay    = 0.14,
+	PromptDelay    = 0.45,
+	Blink          = true,
 }
 
-local function SendWebhook(url, title, desc, color)
-    if url == "" then return end
-    pcall(function()
-        local body = HTTP:JSONEncode({
-            embeds = {{
-                title       = title,
-                description = desc,
-                color       = color or 7506394,
-                footer      = { text = "Eldforge Hub v2.0" },
-            }}
-        })
-        syn and syn.request and syn.request({ Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = body })
-    end)
-end
+local Players     = game:GetService("Players")
+local RunService  = game:GetService("RunService")
+local UIS         = game:GetService("UserInputService")
+local Tween       = game:GetService("TweenService")
+local VirtualUser = game:GetService("VirtualUser")
+local LP          = Players.LocalPlayer
 
--- ══════════════════════════════════
--- STATE TABLE
--- ══════════════════════════════════
-local cfg = {
-    -- Combat
-    KillAura          = false, KillAuraRange   = 20,
-    InstaKill         = false,
-    AutoSkills        = false,
-    AutoWeaponArt     = false,
-    AutoParryPlayers  = false,
-    AutoParryMobs     = false,
-    AutoParryBosses   = false,
-    AutoLearnTimings  = false,
-    DodgeUnblockables = false,
-    AutoPunish        = false,
-    ParryBuilder      = false,
-    HitboxExpand      = false, HitboxSize = 10,
-
-    -- Farm
-    AutoFarm          = false,
-    BossFarm          = false,
-    BossHopping       = false,
-    BossTimers        = false,
-    AutoBossBounty    = false,
-    ChestFarm         = false,
-    MobFarm           = false,
-    SpecificDrop      = "",
-    PriorityFarming   = false,
-    AutoHealRecovery  = false,
-    HealThreshold     = 40,
-    FarmBreaks        = false,
-
-    -- Profession
-    AutoGatherHerbs   = false,
-    AutoChopTrees     = false,
-    AutoMine          = false,
-    AutoEquipBestTool = false,
-    LearnAllProf      = false,
-    AutoFish          = false,
-    AutoSellFish      = false,
-    AutoBuyRod        = false,
-    AutoRestockBait   = false,
-
-    -- Movement
-    Fly               = false, FlySpeed = 60,
-    SpeedHack         = false, SpeedMult = 2,
-    InfiniteJump      = false,
-    BunnyHop          = false,
-    Noclip            = false,
-    NoDashCooldown    = false,
-    NoStun            = false,
-    NoSlow            = false,
-    NoFallDamage      = false,
-    AutoRespawn       = false,
-    InstantPrompts    = false,
-    TPBackOnDeath     = false,
-    AntiRagdoll       = false,
-    AntiKnockback     = false,
-    AntiVoid          = false,
-    AntiFling         = false,
-    AntiAFK           = false,
-
-    -- ESP
-    PlayerESP         = false,
-    MobESP            = false,
-    BossESP           = false,
-    OreESP            = false,
-    TreeESP           = false,
-    HerbESP           = false,
-    ChestESP          = false,
-    NPCEP             = false,
-
-    -- Vision
-    Fullbright        = false,
-    Xray              = false,
-    FreeCam           = false,
-
-    -- Social
-    FollowTarget      = "",
-    OrbitTarget       = "",
-    AttachTarget      = "",
-
-    -- Auto
-    AutoPlay          = false,
-    AutoPrivServer    = false,
-    AutoRaceRoll      = false,
-    RedeemCodes       = false,
-    AutoRejoin        = false,
-
-    -- Safety
-    StaffDetect       = false,
-    NearbyAlerts      = false,
-    AutoRetreat       = false,
-    BlockMoveLogs     = false,
-    FPSBoost          = false,
-
-    -- Guild/Jobs
-    AutoGuildHunts    = false,
-    AutoJobBoard      = false,
-    AutoRankTrials    = false,
+local state = {
+	scanning = true, tiers = {1}, includeBosses = false, preferBoss = true, custom = {},
+	mobs = {}, loot = {}, quests = {},
+	espMobs = false, espLoot = false, espPlayers = false,
+	collect = false, quest = false, attack = false, antiafk = true, blink = true,
+	attackRange = 250, attackDelay = CONFIG.AttackDelay, keybinds = {},
 }
 
--- ══════════════════════════════════
--- UTILITY
--- ══════════════════════════════════
-local deathPos = Vector3.new(0, 100, 0)
-local bossTimers = {}
-local farmStatus = { mode = "Idle", target = "None", kills = 0, drops = 0 }
-local lastFarmSwitch = 0
-
-local function GetHRP()
-    char = lp.Character
-    return char and char:FindFirstChild("HumanoidRootPart")
+local function getHRP() local c = LP.Character; return c and c:FindFirstChild("HumanoidRootPart") end
+local function getHum() local c = LP.Character; return c and c:FindFirstChildOfClass("Humanoid") end
+local function cam() return workspace.CurrentCamera end
+local function dist(a, b) return (a - b).Magnitude end
+local function matches(s, list)
+	local l = string.lower(s)
+	for _, k in ipairs(list) do if string.find(l, k, 1, true) then return true end end
+	return false
 end
 
-local function GetHum()
-    char = lp.Character
-    return char and char:FindFirstChild("Humanoid")
+local function notify(title, text, color)
+	local gui = state.gui
+	if not gui then return end
+	local box = Instance.new("Frame")
+	box.Size = UDim2.fromOffset(240, 52)
+	box.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+	box.BorderSizePixel = 0
+	box.Parent = gui
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = color or Color3.fromRGB(120, 200, 140)
+	stroke.Parent = box
+	local t = Instance.new("TextLabel")
+	t.Size = UDim2.new(1, -20, 0, 20); t.Position = UDim2.fromOffset(10, 0)
+	t.BackgroundTransparency = 1; t.Font = Enum.Font.GothamBold; t.TextSize = 12
+	t.TextXAlignment = Enum.TextXAlignment.Left; t.TextColor3 = Color3.fromRGB(240, 240, 245)
+	t.Text = title; t.Parent = box
+	local d = Instance.new("TextLabel")
+	d.Size = UDim2.new(1, -20, 0, 24); d.Position = UDim2.fromOffset(10, 20)
+	d.BackgroundTransparency = 1; d.Font = Enum.Font.Gotham; d.TextSize = 11
+	d.TextWrapped = true; d.TextXAlignment = Enum.TextXAlignment.Left
+	d.TextColor3 = Color3.fromRGB(160, 160, 175); d.Text = text or ""; d.Parent = box
+	local n = #gui:GetChildren()
+	box.Position = UDim2.new(1, -260, 1, -80 - n * 58)
+	task.delay(4, function()
+		for _, o in ipairs({box, stroke, t, d}) do
+			Tween:Create(o, TweenInfo.new(0.35), o == box and { BackgroundTransparency = 1 }
+				or (o == stroke and { Transparency = 1 } or { TextTransparency = 1 })):Play()
+		end
+		task.wait(0.4); box:Destroy()
+	end)
 end
 
-local function TPto(pos)
-    local hrp = GetHRP()
-    if hrp then hrp.CFrame = CFrame.new(pos) end
+local function goTo(pos)
+	local hrp = getHRP()
+	if not hrp then return false end
+	if state.blink and CONFIG.Blink then
+		hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3.5, 0))
+		return true
+	end
+	local hum = getHum()
+	if not hum then return false end
+	hum:MoveTo(pos)
+	local t0 = os.clock()
+	while os.clock() - t0 < 6 do
+		local p = getHRP()
+		if not p then return false end
+		if dist(p.Position, pos) <= 7 then break end
+		task.wait(0.1)
+	end
+	return true
 end
 
-local function GetRemote(patterns)
-    for _, v in pairs(game:GetDescendants()) do
-        if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") then
-            local n = v.Name:lower()
-            for _, p in pairs(patterns) do
-                if n:find(p) then return v end
-            end
-        end
-    end
+local function firePrompt(p)
+	if not p or not p.Parent then return end
+	pcall(function()
+		p:InputHoldBegin()
+		if p.HoldDuration > 0 then task.wait(p.HoldDuration + 0.05) end
+		p:InputHoldEnd()
+	end)
 end
 
-local function FireRemote(patterns, ...)
-    local r = GetRemote(patterns)
-    if r and r:IsA("RemoteEvent") then
-        pcall(function() r:FireServer(...) end)
-    elseif r and r:IsA("RemoteFunction") then
-        pcall(function() r:InvokeServer(...) end)
-    end
+local function activeNames()
+	if #state.custom > 0 then return state.custom end
+	local out = {}
+	for _, i in ipairs(state.tiers) do
+		for _, n in ipairs(TIERS[i].names) do out[#out + 1] = n end
+	end
+	if state.includeBosses then
+		for _, b in ipairs(BOSSES) do out[#out + 1] = b end
+	end
+	return out
 end
 
-local function FireProximity(obj)
-    if not obj then return end
-    local pp = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-    if pp then pcall(function() fireproximityprompt(pp) end) end
+--============================================= scanner
+local function scan()
+	if state.scanning then
+		local names = activeNames()
+		local mobs, loot, quests = {}, {}, {}
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("Humanoid") and d.Health > 0 then
+				local m = d.Parent
+				if m and m:IsA("Model") and m ~= LP.Character and not Players:GetPlayerFromCharacter(m) then
+					if not matches(m.Name, CONFIG.FriendlyNames) and matches(m.Name, names) then
+						local part = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Head")
+						if part then
+							mobs[#mobs + 1] = {
+								model = m, part = part, name = m.Name,
+								boss = matches(m.Name, BOSSES), hp = d.Health,
+							}
+						end
+					end
+				end
+			elseif d:IsA("ProximityPrompt") and d.Enabled then
+				local host = d.Parent
+				while host and not host:IsA("Model") and not host:IsA("BasePart") do host = host.Parent end
+				local anchor = host and (host:IsA("BasePart") and host or host:FindFirstChildWhichIsA("BasePart"))
+				if anchor then
+					local label = (host.Name or "") .. " " .. d.ActionText .. " " .. d.ObjectText
+					if matches(label, CONFIG.QuestNames) then
+						quests[#quests + 1] = { prompt = d, pos = anchor.Position, name = label }
+					elseif matches(label, CONFIG.CollectNames) then
+						loot[#loot + 1] = { prompt = d, pos = anchor.Position, name = label }
+					end
+				end
+			elseif d:IsA("BasePart") and d.Parent and not d:IsDescendantOf(LP.Character)
+				and matches(d.Name, CONFIG.CollectNames) then
+				loot[#loot + 1] = { pos = d.Position, name = d.Name, part = d }
+			end
+		end
+		local hrp = getHRP()
+		if hrp then
+			local e = hrp.Position
+			table.sort(mobs, function(a, b)
+				if state.preferBoss and a.boss ~= b.boss then return a.boss end
+				return dist(a.part.Position, e) < dist(b.part.Position, e)
+			end)
+			table.sort(loot, function(a, b) return dist(a.pos, e) < dist(b.pos, e) end)
+			table.sort(quests, function(a, b) return dist(a.pos, e) < dist(b.pos, e) end)
+		end
+		state.mobs, state.loot, state.quests = mobs, loot, quests
+	end
+	task.wait(CONFIG.ScanInterval)
 end
 
-local function GetNearestOfType(tag, maxDist)
-    maxDist = maxDist or 300
-    local nearest, dist = nil, maxDist
-    local hrp = GetHRP()
-    if not hrp then return end
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
-            local n   = obj.Name:lower()
-            local hum = obj:FindFirstChild("Humanoid")
-            if hum and hum.Health > 0 then
-                local match = false
-                for _, t in pairs(tag) do if n:find(t) then match = true end end
-                if match then
-                    local d = (obj.HumanoidRootPart.Position - hrp.Position).Magnitude
-                    if d < dist then dist = d; nearest = obj end
-                end
-            end
-        end
-    end
-    return nearest
+--============================================= ESP
+local pool = {}
+local function drawESP()
+	if not Drawing then return end
+	local c = cam()
+	if not c then return end
+	for _, e in pairs(pool) do e.box.Visible, e.txt.Visible = false, false end
+	local hrp = getHRP()
+	if not hrp then return end
+	local eye = c.CFrame.Position
+
+	local function draw(part, color, label)
+		if not part or not part.Parent then return end
+		local sp, on = c:WorldToViewportPoint(part.Position)
+		if not on then return end
+		local dd = dist(eye, part.Position)
+		if dd > 900 then return end
+		local e = pool[part]
+		if not e then
+			local box = Drawing.new("Square")
+			box.Thickness, box.Filled, box.Color = 1, false, color
+			local txt = Drawing.new("Text")
+			txt.Size, txt.Center, txt.Outline, txt.Color = 13, true, true, color
+			e = { box = box, txt = txt }
+			pool[part] = e
+		end
+		local h = math.clamp(1400 / math.max(dd, 1), 16, 380)
+		local w = h * 0.6
+		e.box.Size = Vector2.new(w, h)
+		e.box.Position = Vector2.new(sp.X - w / 2, sp.Y - h / 2)
+		e.box.Color = color
+		e.box.Visible = true
+		e.txt.Color = color
+		e.txt.Position = Vector2.new(sp.X, sp.Y - h / 2 - 15)
+		e.txt.Text = string.format("%s [%d]", label, dd)
+		e.txt.Visible = true
+	end
+
+	if state.espMobs then
+		for _, m in ipairs(state.mobs) do
+			draw(m.part, m.boss and Color3.fromRGB(255, 130, 40) or Color3.fromRGB(235, 80, 80), m.name)
+		end
+	end
+	if state.espLoot then
+		for _, l in ipairs(state.loot) do
+			draw(l.part or (l.prompt and l.prompt.Parent and l.prompt.Parent:FindFirstChildWhichIsA("BasePart")),
+				Color3.fromRGB(240, 200, 90), l.name)
+		end
+	end
+	if state.espPlayers then
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl ~= LP and pl.Character then
+				draw(pl.Character:FindFirstChild("HumanoidRootPart"), Color3.fromRGB(110, 200, 255), pl.Name)
+			end
+		end
+	end
 end
 
-local function GetAllOfType(tag, maxDist)
-    maxDist = maxDist or 400
-    local list = {}
-    local hrp  = GetHRP()
-    if not hrp then return list end
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
-            local n   = obj.Name:lower()
-            local hum = obj:FindFirstChild("Humanoid")
-            if hum and hum.Health > 0 then
-                for _, t in pairs(tag) do
-                    if n:find(t) then
-                        local d = (obj.HumanoidRootPart.Position - hrp.Position).Magnitude
-                        if d <= maxDist then table.insert(list, obj) end
-                        break
-                    end
-                end
-            end
-        end
-    end
-    return list
+--============================================= loops
+local function attackLoop()
+	while true do
+		if state.attack and getHRP() then
+			pcall(function()
+				local hrp = getHRP()
+				local target
+				for _, m in ipairs(state.mobs) do
+					if m.part.Parent and dist(m.part.Position, hrp.Position) <= state.attackRange then
+						target = m
+						break
+					end
+				end
+				if target then
+					if dist(target.part.Position, hrp.Position) > 22 then goTo(target.part.Position) end
+					local c = cam()
+					if c then c.CFrame = CFrame.lookAt(c.CFrame.Position, target.part.Position) end
+					local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
+					if tool then pcall(function() tool:Activate() end) end
+					pcall(function()
+						VirtualUser:Button1Down(Vector2.new(500, 500), c.CFrame)
+						task.wait(0.04)
+						VirtualUser:Button1Up(Vector2.new(500, 500), c.CFrame)
+					end)
+				end
+			end)
+			task.wait(state.attackDelay)
+		else
+			task.wait(0.2)
+		end
+	end
 end
 
--- ══════════════════════════════════
--- DRAWING ESP SYSTEM
--- ══════════════════════════════════
-local espObjects = {}
-
-local function MakeDrawBox(key, col)
-    if espObjects[key] then return end
-    local box = Drawing.new("Square")
-    box.Color     = col or Color3.fromRGB(255,80,80)
-    box.Visible   = false
-    box.Thickness = 1.5
-    box.Filled    = false
-    local name = Drawing.new("Text")
-    name.Color   = Color3.fromRGB(255,255,255)
-    name.Size    = 13
-    name.Outline = true
-    name.Visible = false
-    espObjects[key]          = box
-    espObjects[key.."_txt"]  = name
+local function collectLoop()
+	while true do
+		if state.collect and getHRP() then
+			pcall(function()
+				for _, l in ipairs(state.loot) do
+					if not state.collect then break end
+					local hrp = getHRP()
+					if hrp and dist(l.pos, hrp.Position) <= CONFIG.MaxCollectDist then
+						if dist(l.pos, hrp.Position) > 10 then goTo(l.pos) end
+						if l.prompt and l.prompt.Parent then
+							firePrompt(l.prompt)
+							task.wait(CONFIG.PromptDelay)
+						end
+					end
+				end
+			end)
+			task.wait(0.4)
+		else
+			task.wait(0.3)
+		end
+	end
 end
 
-local function UpdateDrawBox(key, root, label)
-    local box  = espObjects[key]
-    local txt  = espObjects[key.."_txt"]
-    if not box or not root then return end
-    local sPos, onScreen = cam:WorldToViewportPoint(root.Position)
-    local tPos = cam:WorldToViewportPoint(root.Position + Vector3.new(0,3.5,0))
-    local h    = math.abs(sPos.Y - tPos.Y) * 2.4
-    local w    = h * 0.5
-    box.Visible  = onScreen
-    box.Size     = Vector2.new(w, h)
-    box.Position = Vector2.new(sPos.X - w/2, sPos.Y - h/2)
-    if txt then
-        txt.Visible  = onScreen
-        txt.Position = Vector2.new(sPos.X, sPos.Y - h/2 - 16)
-        txt.Text     = label or ""
-    end
+local function questLoop()
+	while true do
+		if state.quest and getHRP() then
+			pcall(function()
+				for _, q in ipairs(state.quests) do
+					if not state.quest then break end
+					local hrp = getHRP()
+					if hrp then
+						if dist(q.pos, hrp.Position) > 10 then goTo(q.pos) end
+						if q.prompt and q.prompt.Parent then
+							firePrompt(q.prompt)
+							task.wait(CONFIG.PromptDelay)
+						end
+					end
+				end
+			end)
+			task.wait(0.5)
+		else
+			task.wait(0.3)
+		end
+	end
 end
 
-local function RemoveDrawBox(key)
-    if espObjects[key] then espObjects[key]:Remove() espObjects[key] = nil end
-    if espObjects[key.."_txt"] then espObjects[key.."_txt"]:Remove() espObjects[key.."_txt"] = nil end
-end
-
-local function WorldESPTag(obj, label, color)
-    if not obj or not obj:FindFirstChild("HumanoidRootPart") then return end
-    if obj:FindFirstChild("__ESPTAG") then return end
-    local bb  = Instance.new("BillboardGui", obj.HumanoidRootPart)
-    bb.Name   = "__ESPTAG"
-    bb.AlwaysOnTop = true
-    bb.Size   = UDim2.new(0,100,0,22)
-    bb.StudsOffset = Vector3.new(0,3.5,0)
-    local lbl = Instance.new("TextLabel", bb)
-    lbl.Size  = UDim2.new(1,0,1,0)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = color or Color3.fromRGB(255,160,50)
-    lbl.Font       = Enum.Font.GothamBold
-    lbl.TextSize   = 12
-    lbl.Text       = label
-end
-
-local function ObjectESPTag(obj, label, color)
-    -- for non-humanoid objects: ores, chests, herbs, trees
-    if not obj then return end
-    local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-    if not part or obj:FindFirstChild("__ESPTAG") then return end
-    local bb  = Instance.new("BillboardGui", part)
-    bb.Name   = "__ESPTAG"
-    bb.AlwaysOnTop = true
-    bb.Size   = UDim2.new(0,120,0,22)
-    bb.StudsOffset = Vector3.new(0,2,0)
-    local lbl = Instance.new("TextLabel", bb)
-    lbl.Size  = UDim2.new(1,0,1,0)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = color or Color3.fromRGB(100,220,255)
-    lbl.Font       = Enum.Font.GothamBold
-    lbl.TextSize   = 11
-    lbl.Text       = label
-end
-
-local function ClearWorldESP()
-    for _, obj in pairs(WS:GetDescendants()) do
-        local t = obj:FindFirstChild("__ESPTAG")
-        if t then t:Destroy() end
-    end
-end
-
--- ══════════════════════════════════
--- HITBOX EXPANDER
--- ══════════════════════════════════
-local function ExpandHitboxes(state)
-    for _, plr in pairs(Players:GetPlayers()) do
-        if plr ~= lp and plr.Character then
-            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                hrp.Size = state and Vector3.new(cfg.HitboxSize, cfg.HitboxSize, cfg.HitboxSize)
-                                 or  Vector3.new(2,2,1)
-            end
-        end
-    end
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj:IsA("Model") and obj:FindFirstChild("HumanoidRootPart") and not obj:FindFirstAncestorOfClass("Players") then
-            obj.HumanoidRootPart.Size = state
-                and Vector3.new(cfg.HitboxSize, cfg.HitboxSize, cfg.HitboxSize)
-                or  Vector3.new(2,2,1)
-        end
-    end
-end
-
--- ══════════════════════════════════
--- MOVEMENT SYSTEM
--- ══════════════════════════════════
-local flyBody = {}
-local function SetFly(state)
-    local hrp = GetHRP()
-    if not hrp then return end
-    if state then
-        local bg = Instance.new("BodyGyro", hrp)
-        bg.MaxTorque = Vector3.new(1e9,1e9,1e9)
-        bg.D = 100
-        bg.Name = "_FlyGyro"
-        local bv = Instance.new("BodyVelocity", hrp)
-        bv.Velocity = Vector3.new(0,0,0)
-        bv.MaxForce = Vector3.new(1e9,1e9,1e9)
-        bv.Name = "_FlyVel"
-        flyBody = { bg = bg, bv = bv }
-    else
-        for _, n in pairs({"_FlyGyro","_FlyVel"}) do
-            local obj = hrp:FindFirstChild(n)
-            if obj then obj:Destroy() end
-        end
-        flyBody = {}
-    end
-end
-
-local flyDir = Vector3.new()
-UIS.InputBegan:Connect(function(inp)
-    if not cfg.Fly then return end
-    if inp.KeyCode == Enum.KeyCode.Space  then flyDir = flyDir + Vector3.new(0,1,0) end
-    if inp.KeyCode == Enum.KeyCode.LeftControl then flyDir = flyDir + Vector3.new(0,-1,0) end
-end)
-UIS.InputEnded:Connect(function(inp)
-    if inp.KeyCode == Enum.KeyCode.Space  then flyDir = flyDir - Vector3.new(0,1,0) end
-    if inp.KeyCode == Enum.KeyCode.LeftControl then flyDir = flyDir - Vector3.new(0,-1,0) end
-end)
-
-local function SetNoclip(state)
-    if state then
-        RunService.Stepped:Connect(function()
-            if not cfg.Noclip then return end
-            for _, part in pairs(char:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
-                end
-            end
-        end)
-    end
-end
-
--- ══════════════════════════════════
--- ANTI SYSTEMS
--- ══════════════════════════════════
-local savedVoid = nil
-
-local function AntiVoidLoop()
-    local hrp = GetHRP()
-    if hrp and hrp.Position.Y < -100 then
-        hrp.CFrame = savedVoid or CFrame.new(0,100,0)
-    elseif hrp and hrp.Position.Y > -50 then
-        savedVoid = hrp.CFrame
-    end
-end
-
-local function AntiKnockbackFix()
-    local hrp = GetHRP()
-    if hrp then
-        hrp.AssemblyLinearVelocity  = Vector3.new(0,0,0)
-        hrp.AssemblyAngularVelocity = Vector3.new(0,0,0)
-    end
-end
-
--- ══════════════════════════════════
--- PARRY / COMBAT AI
--- ══════════════════════════════════
-local parryLog = {}
-
-local function TryParry()
-    FireRemote({"parry","block","guard"})
-end
-
-local function TryDodge()
-    FireRemote({"dodge","evade","roll"})
-end
-
-local function AutoParryLoop()
-    -- Scan for incoming attacks by checking velocity of enemy hitboxes
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj:IsA("BasePart") and obj.Name:lower():find("hitbox") then
-            local hrp = GetHRP()
-            if hrp then
-                local d = (obj.Position - hrp.Position).Magnitude
-                if d < 8 then
-                    TryParry()
-                    if cfg.AutoPunish then
-                        task.delay(0.15, function()
-                            FireRemote({"attack","hit","damage","combat"})
-                        end)
-                    end
-                end
-            end
-        end
-    end
-end
-
--- ══════════════════════════════════
--- BOSS SYSTEM
--- ══════════════════════════════════
-local BOSS_PATTERNS = {"boss","elite","raid","alpha","king","lord","ancient"}
-local lastBossKill  = {}
-
-local function IsBoss(obj)
-    local n = obj.Name:lower()
-    for _, p in pairs(BOSS_PATTERNS) do
-        if n:find(p) then return true end
-    end
-    return false
-end
-
-local function BossTimerCheck()
-    for bossName, killTime in pairs(lastBossKill) do
-        local elapsed = tick() - killTime
-        local respawn = 300 -- default 5 min; adjust per boss
-        local remaining = respawn - elapsed
-        if remaining <= 30 and remaining > 0 then
-            -- alert in farm window
-            farmStatus.mode = "BOSS RESPAWN: " .. bossName .. " in " .. math.floor(remaining) .. "s"
-        end
-    end
-end
-
-local function DoBossFarm()
-    local boss = GetNearestOfType(BOSS_PATTERNS, 400)
-    if boss and boss:FindFirstChild("HumanoidRootPart") then
-        TPto(boss.HumanoidRootPart.Position + Vector3.new(0,2,4))
-        farmStatus.target = boss.Name
-        farmStatus.mode   = "Boss Farm"
-        FireRemote({"attack","hit","damage","combat"}, boss.HumanoidRootPart.Position)
-        if cfg.InstaKill then
-            FireRemote({"insta","kill","onek","instakill"})
-        end
-    elseif cfg.BossHopping then
-        -- hop servers looking for a boss
-        local servers = {}
-        pcall(function()
-            local page = HTTP:GetAsync("https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?limit=100")
-            servers = HTTP:JSONDecode(page).data or {}
-        end)
-        if #servers > 0 then
-            for _, srv in pairs(servers) do
-                -- check server population (less = more likely boss spawned)
-                if srv.playing and srv.playing < 8 then
-                    game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, srv.id, lp)
-                    return
-                end
-            end
-        end
-    end
-end
-
-local function DoChestFarm()
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj.Name:lower():find("chest") or obj.Name:lower():find("loot") or obj.Name:lower():find("treasure") then
-            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-            if part then
-                local hrp = GetHRP()
-                if hrp and (part.Position - hrp.Position).Magnitude < 300 then
-                    TPto(part.Position + Vector3.new(0,3,0))
-                    FireProximity(obj)
-                    FireRemote({"openchest","chest","open","collect","loot"}, obj)
-                    task.wait(0.3)
-                end
-            end
-        end
-    end
-end
-
--- ══════════════════════════════════
--- MOB FARM + SPECIFIC DROPS
--- ══════════════════════════════════
-local function DoMobFarm()
-    local targets = {"mob","monster","creature","enemy","npc","bandit","goblin","orc","skeleton","dragon","wolf","beast"}
-    if cfg.SpecificDrop ~= "" then
-        -- just farm nearest mob, drop filter is client-side notify only
-    end
-    local mob = GetNearestOfType(targets, 200)
-    if mob and mob:FindFirstChild("HumanoidRootPart") then
-        TPto(mob.HumanoidRootPart.Position + Vector3.new(0,2,4))
-        farmStatus.target = mob.Name
-        farmStatus.mode   = "Mob Farm"
-        FireRemote({"attack","hit","damage","combat"}, mob.HumanoidRootPart.Position)
-        if cfg.InstaKill then
-            FireRemote({"insta","kill","onek","instakill"})
-        end
-        farmStatus.kills = farmStatus.kills + 1
-
-        -- check loot drops
-        for _, obj in pairs(WS:GetDescendants()) do
-            if obj.Name:lower():find("drop") or obj.Name:lower():find("loot") or obj.Name:lower():find("item") then
-                local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-                if part then
-                    local d = (part.Position - GetHRP().Position).Magnitude
-                    if d < 20 then
-                        TPto(part.Position)
-                        FireProximity(obj)
-                        FireRemote({"pickup","collect","loot"}, obj)
-                        farmStatus.drops = farmStatus.drops + 1
-                        -- specific drop webhook
-                        if cfg.SpecificDrop ~= "" and obj.Name:lower():find(cfg.SpecificDrop:lower()) then
-                            SendWebhook(WEBHOOKS.RareDrop, "⭐ RARE DROP", obj.Name .. " dropped!", 16776960)
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
--- ══════════════════════════════════
--- PRIORITY FARMING SWITCHER
--- ══════════════════════════════════
-local function PrioritySwitch()
-    if tick() - lastFarmSwitch < 10 then return end
-    lastFarmSwitch = tick()
-    -- Priority: Boss > Chest > Mob > Resource
-    local boss = GetNearestOfType(BOSS_PATTERNS, 500)
-    if boss then
-        cfg.BossFarm = true; cfg.MobFarm = false; cfg.ChestFarm = false
-        farmStatus.mode = "Priority → Boss"
-        return
-    end
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj.Name:lower():find("chest") or obj.Name:lower():find("treasure") then
-            cfg.ChestFarm = true; cfg.BossFarm = false; cfg.MobFarm = false
-            farmStatus.mode = "Priority → Chest"
-            return
-        end
-    end
-    cfg.MobFarm = true; cfg.BossFarm = false; cfg.ChestFarm = false
-    farmStatus.mode = "Priority → Mob"
-end
-
--- ══════════════════════════════════
--- HEAL RECOVERY + FARM BREAKS
--- ══════════════════════════════════
-local inHealBreak    = false
-local farmBreakTimer = 0
-
-local function HealCheck()
-    local hum = GetHum()
-    if not hum then return end
-    local pct = (hum.Health / hum.MaxHealth) * 100
-    if pct < cfg.HealThreshold then
-        inHealBreak = true
-        FireRemote({"heal","potion","recover","regen","eat","food"})
-        task.delay(3, function() inHealBreak = false end)
-    end
-end
-
-local function FarmBreakCheck()
-    if not cfg.FarmBreaks then return end
-    if tick() - farmBreakTimer > 300 then -- break every 5 min
-        farmBreakTimer = tick()
-        inHealBreak = true
-        farmStatus.mode = "Farm Break (AFK safe)"
-        task.delay(30, function()
-            inHealBreak = false
-            farmStatus.mode = "Resumed"
-        end)
-    end
-end
-
--- ══════════════════════════════════
--- PROFESSION SYSTEM
--- ══════════════════════════════════
-local function DoGatherHerbs()
-    for _, obj in pairs(WS:GetDescendants()) do
-        local n = obj.Name:lower()
-        if n:find("herb") or n:find("flower") or n:find("plant") or n:find("mushroom") then
-            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-            if part then
-                TPto(part.Position + Vector3.new(0,2,0))
-                FireProximity(obj)
-                FireRemote({"gather","harvest","pick","herb","collect"}, obj)
-            end
-        end
-    end
-end
-
-local function DoChopTrees()
-    for _, obj in pairs(WS:GetDescendants()) do
-        local n = obj.Name:lower()
-        if n:find("tree") or n:find("log") or n:find("lumber") or n:find("wood") then
-            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-            if part then
-                TPto(part.Position + Vector3.new(0,2,2))
-                FireRemote({"chop","cut","log","wood","axe","lumber"}, obj)
-                FireProximity(obj)
-            end
-        end
-    end
-end
-
-local function DoMine()
-    for _, obj in pairs(WS:GetDescendants()) do
-        local n = obj.Name:lower()
-        if n:find("ore") or n:find("rock") or n:find("stone") or n:find("crystal") or n:find("gem") or n:find("vein") then
-            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-            if part then
-                TPto(part.Position + Vector3.new(0,2,2))
-                FireRemote({"mine","dig","ore","pickaxe","break","rock"}, obj)
-                FireProximity(obj)
-            end
-        end
-    end
-end
-
-local function DoFish()
-    FireRemote({"fish","cast","bobber","reel","fishing"})
-    task.delay(math.random(4,10), function()
-        if cfg.AutoFish then
-            FireRemote({"reel","catch","pull","fish"})
-            task.delay(0.5, function()
-                FireRemote({"cast","fish","throw"})
-            end)
-        end
-    end)
-end
-
-local function DoSellFish()
-    for _, obj in pairs(WS:GetDescendants()) do
-        local n = obj.Name:lower()
-        if n:find("fishmonger") or n:find("fish") and n:find("shop") or n:find("fishseller") or n:find("market") then
-            local part = obj:IsA("Model") and obj:FindFirstChild("HumanoidRootPart")
-            if part then
-                TPto(part.Position + Vector3.new(0,0,3))
-                FireProximity(obj)
-                FireRemote({"sellfis","sell_fish","fishsell","fish","sell"})
-            end
-        end
-    end
-end
-
-local function EquipBestTool(toolType)
-    local inv  = lp:FindFirstChild("Backpack")
-    local best = nil
-    local bestValue = 0
-    if not inv then return end
-    for _, tool in pairs(inv:GetChildren()) do
-        if tool:IsA("Tool") and tool.Name:lower():find(toolType) then
-            -- prefer tools with higher numbers in name eg "iron axe" < "steel axe"
-            local val = 0
-            if tool.Name:lower():find("wood") then val = 1
-            elseif tool.Name:lower():find("iron") then val = 2
-            elseif tool.Name:lower():find("steel") then val = 3
-            elseif tool.Name:lower():find("gold") then val = 4
-            elseif tool.Name:lower():find("diamond") then val = 5
-            elseif tool.Name:lower():find("mythril") then val = 6
-            end
-            if val > bestValue then bestValue = val; best = tool end
-        end
-    end
-    if best then
-        char.Humanoid:EquipTool(best)
-    end
-end
-
--- ══════════════════════════════════
--- GUILD / JOB BOARD / RANK TRIALS
--- ══════════════════════════════════
-local function DoGuildHunts()
-    -- find guild board NPC
-    for _, obj in pairs(WS:GetDescendants()) do
-        local n = obj.Name:lower()
-        if n:find("guild") or n:find("hunt") or n:find("board") then
-            local part = obj:IsA("Model") and obj:FindFirstChild("HumanoidRootPart")
-                      or obj:IsA("BasePart") and obj
-            if part then
-                local pos = part:IsA("BasePart") and part.Position or part.Position
-                TPto(pos + Vector3.new(0,0,3))
-                FireProximity(obj)
-                FireRemote({"guild","hunt","accept","quest","job"})
-            end
-        end
-    end
-end
-
-local function DoJobBoard()
-    for _, obj in pairs(WS:GetDescendants()) do
-        local n = obj.Name:lower()
-        if n:find("job") or n:find("bounty") or n:find("contract") or n:find("commission") then
-            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart")
-            if part then
-                TPto(part.Position + Vector3.new(0,2,2))
-                FireProximity(obj)
-                FireRemote({"job","accept","bounty","contract","commission"})
-            end
-        end
-    end
-end
-
--- ══════════════════════════════════
--- KILL AURA
--- ══════════════════════════════════
-local function KillAuraLoop()
-    local hrp = GetHRP()
-    if not hrp then return end
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
-            if not obj:FindFirstAncestorOfClass("Players") or cfg.KillAura then
-                local hum = obj:FindFirstChild("Humanoid")
-                if hum and hum.Health > 0 then
-                    local d = (obj.HumanoidRootPart.Position - hrp.Position).Magnitude
-                    if d <= cfg.KillAuraRange then
-                        FireRemote({"attack","hit","damage","combat"}, obj.HumanoidRootPart.Position)
-                        if cfg.InstaKill then
-                            FireRemote({"insta","kill","onek","instakill"}, obj)
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
--- ══════════════════════════════════
--- AUTO SKILLS + WEAPON ART
--- ══════════════════════════════════
-local skillCooldown = 0
-local artCooldown   = 0
-
-local function AutoSkillsLoop()
-    if tick() - skillCooldown > 0.8 then
-        skillCooldown = tick()
-        FireRemote({"skill","ability","active","use","cast","spell"})
-    end
-end
-
-local function AutoWeaponArtLoop()
-    if tick() - artCooldown > 3 then
-        artCooldown = tick()
-        FireRemote({"weapon","art","special","burst","awakening","ultimate"})
-    end
-end
-
--- ══════════════════════════════════
--- MOVEMENT LOOP (Fly, SpeedHack, BunnyHop)
--- ══════════════════════════════════
-RunService.Heartbeat:Connect(function(dt)
-    char = lp.Character
-    if not char then return end
-
-    local hrp = GetHRP()
-    local hum = GetHum()
-
-    -- FLY
-    if cfg.Fly and flyBody.bv then
-        local dir = Vector3.new()
-        if UIS:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
-        if UIS:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
-        if UIS:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
-        if UIS:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
-        if UIS:IsKeyDown(Enum.KeyCode.Space)       then dir = dir + Vector3.new(0,1,0) end
-        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir = dir - Vector3.new(0,1,0) end
-        flyBody.bv.Velocity = dir.Magnitude > 0 and (dir.Unit * cfg.FlySpeed) or Vector3.new()
-        flyBody.bg.CFrame   = cam.CFrame
-        if hum then hum.PlatformStand = true end
-    elseif hum then
-        hum.PlatformStand = false
-    end
-
-    -- SPEED
-    if cfg.SpeedHack and hum then
-        hum.WalkSpeed = 16 * cfg.SpeedMult
-    end
-
-    -- INF JUMP
-    if cfg.InfiniteJump and hum then
-        UIS.JumpRequest:Connect(function()
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end)
-    end
-
-    -- BUNNY HOP
-    if cfg.BunnyHop and hum and hrp then
-        if hum:GetState() == Enum.HumanoidStateType.Landed then
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end
-    end
-
-    -- NO FALL DAMAGE
-    if cfg.NoFallDamage and hum then
-        hum.StateChanged:Connect(function(_, new)
-            if new == Enum.HumanoidStateType.Freefall then
-                hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-            end
-        end)
-    end
-
-    -- ANTI RAGDOLL
-    if cfg.AntiRagdoll and hum then
-        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-    end
-
-    -- ANTI KNOCKBACK
-    if cfg.AntiKnockback and hrp then
-        if hrp.AssemblyLinearVelocity.Magnitude > 50 then
-            AntiKnockbackFix()
-        end
-    end
-
-    -- ANTI VOID
-    if cfg.AntiVoid then AntiVoidLoop() end
-
-    -- NOCLIP
-    if cfg.Noclip then
-        for _, p in pairs(char:GetDescendants()) do
-            if p:IsA("BasePart") then p.CanCollide = false end
-        end
-    end
-
-    -- HEAL CHECK
-    if cfg.AutoHealRecovery then HealCheck() end
-    FarmBreakCheck()
-
-    -- FARM (skips during heal break)
-    if not inHealBreak then
-        if cfg.PriorityFarming then PrioritySwitch() end
-        if cfg.BossFarm         then pcall(DoBossFarm)   end
-        if cfg.BossTimers       then BossTimerCheck()     end
-        if cfg.ChestFarm        then pcall(DoChestFarm)   end
-        if cfg.MobFarm or cfg.AutoFarm then pcall(DoMobFarm) end
-        if cfg.AutoGatherHerbs  then pcall(DoGatherHerbs) end
-        if cfg.AutoChopTrees    then pcall(DoChopTrees)   end
-        if cfg.AutoMine         then pcall(DoMine)        end
-    end
-
-    -- PARRY AI
-    if cfg.AutoParryPlayers or cfg.AutoParryMobs or cfg.AutoParryBosses then
-        pcall(AutoParryLoop)
-    end
-
-    -- KILL AURA
-    if cfg.KillAura then pcall(KillAuraLoop) end
-
-    -- SKILLS
-    if cfg.AutoSkills    then AutoSkillsLoop()    end
-    if cfg.AutoWeaponArt then AutoWeaponArtLoop() end
-
-    -- HITBOX VIEWER
-    if cfg.HitboxExpand then ExpandHitboxes(true) end
-
-    -- STAFF DETECT
-    if cfg.StaffDetect then
-        for _, plr in pairs(Players:GetPlayers()) do
-            if plr ~= lp then
-                local ok, rank = pcall(function()
-                    return lp:GetRankInGroup(739905547) -- Eldforge group
-                end)
-                -- approximate: check OT badge or username keywords
-                local n = plr.Name:lower()
-                if n:find("dev") or n:find("admin") or n:find("mod") or n:find("staff") or n:find("owner") then
-                    farmStatus.mode = "⚠ STAFF: " .. plr.Name
-                    if cfg.AutoRetreat then
-                        cfg.BossFarm = false; cfg.MobFarm = false; cfg.KillAura = false
-                        farmStatus.mode = "RETREATING (staff)"
-                    end
-                end
-            end
-        end
-    end
-
-    -- ANTI AFK
-    if cfg.AntiAFK then
-        local vjs = lp:FindFirstChild("PlayerScripts") and lp.PlayerScripts:FindFirstChild("AntiiAFK")
-        if not vjs then
-            pcall(function()
-                local vJumpService = game:GetService("VirtualUser")
-                vJumpService:CaptureController()
-                vJumpService:ClickButton2(Vector2.new())
-            end)
-        end
-    end
-
-    -- PLAYER ESP UPDATE (Drawing)
-    if cfg.PlayerESP then
-        for _, plr in pairs(Players:GetPlayers()) do
-            if plr ~= lp and plr.Character then
-                local root = plr.Character:FindFirstChild("HumanoidRootPart")
-                local hum2 = plr.Character:FindFirstChild("Humanoid")
-                local key  = "plr_" .. plr.UserId
-                MakeDrawBox(key, Color3.fromRGB(80,180,255))
-                UpdateDrawBox(key, root, plr.Name .. " HP:" .. (hum2 and math.floor(hum2.Health) or "?"))
-            end
-        end
-    end
-
-    -- FOLLOW/ORBIT/ATTACH
-    if cfg.FollowTarget ~= "" then
-        local tp = Players:FindFirstChild(cfg.FollowTarget)
-        if tp and tp.Character and tp.Character:FindFirstChild("HumanoidRootPart") and hrp then
-            hrp.CFrame = tp.Character.HumanoidRootPart.CFrame * CFrame.new(0,0,5)
-        end
-    end
-    if cfg.OrbitTarget ~= "" then
-        local tp = Players:FindFirstChild(cfg.OrbitTarget)
-        if tp and tp.Character and tp.Character:FindFirstChild("HumanoidRootPart") and hrp then
-            local angle = tick() * 1.5
-            local r = 8
-            local center = tp.Character.HumanoidRootPart.Position
-            hrp.CFrame = CFrame.new(center + Vector3.new(math.cos(angle)*r, 0, math.sin(angle)*r))
-        end
-    end
-end)
-
--- ══════════════════════════════════
--- FLING PLAYER
--- ══════════════════════════════════
-local function FlingPlayer(targetName)
-    local tp = Players:FindFirstChild(targetName)
-    if not tp or not tp.Character then return end
-    local root = tp.Character:FindFirstChild("HumanoidRootPart")
-    if root then
-        root.AssemblyLinearVelocity = Vector3.new(math.random(-500,500), 1500, math.random(-500,500))
-    end
-end
-
--- ══════════════════════════════════
--- CLICK TP
--- ══════════════════════════════════
-local clickTPActive = false
-mouse.Button1Down:Connect(function()
-    if not clickTPActive then return end
-    local hrp = GetHRP()
-    if hrp then
-        hrp.CFrame = CFrame.new(mouse.Hit.Position + Vector3.new(0,3,0))
-    end
-end)
-
--- ══════════════════════════════════
--- FREECAM
--- ══════════════════════════════════
-local freeCamConn = nil
-local function SetFreeCam(state)
-    if state then
-        cam.CameraType = Enum.CameraType.Scriptable
-        local camPos   = cam.CFrame
-        freeCamConn    = RunService.RenderStepped:Connect(function(dt)
-            if not cfg.FreeCam then return end
-            local mv = Vector3.new()
-            if UIS:IsKeyDown(Enum.KeyCode.W) then mv = mv + cam.CFrame.LookVector  end
-            if UIS:IsKeyDown(Enum.KeyCode.S) then mv = mv - cam.CFrame.LookVector  end
-            if UIS:IsKeyDown(Enum.KeyCode.A) then mv = mv - cam.CFrame.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.D) then mv = mv + cam.CFrame.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.E) then mv = mv + Vector3.new(0,1,0) end
-            if UIS:IsKeyDown(Enum.KeyCode.Q) then mv = mv - Vector3.new(0,1,0) end
-            cam.CFrame = cam.CFrame + mv * (dt * 60)
-        end)
-    else
-        cam.CameraType = Enum.CameraType.Custom
-        if freeCamConn then freeCamConn:Disconnect() end
-    end
-end
-
--- ══════════════════════════════════
--- XRAY
--- ══════════════════════════════════
-local xrayConn = nil
-local function SetXray(state)
-    if state then
-        xrayConn = RunService.RenderStepped:Connect(function()
-            if not cfg.Xray then return end
-            for _, obj in pairs(WS:GetDescendants()) do
-                if obj:IsA("BasePart") and not obj.Name:lower():find("terrain") then
-                    local n = obj.Name:lower()
-                    local keep = n:find("hrp") or n:find("root") or n:find("part") or n:find("humanoidrootpart")
-                    if not keep then
-                        pcall(function() obj.LocalTransparencyModifier = 0.85 end)
-                    end
-                end
-            end
-        end)
-    else
-        if xrayConn then xrayConn:Disconnect() end
-        for _, obj in pairs(WS:GetDescendants()) do
-            if obj:IsA("BasePart") then
-                pcall(function() obj.LocalTransparencyModifier = 0 end)
-            end
-        end
-    end
-end
-
--- ══════════════════════════════════
--- FULLBRIGHT
--- ══════════════════════════════════
-local function SetFullBright(state)
-    if state then
-        Lighting.Brightness     = 10
-        Lighting.ClockTime      = 14
-        Lighting.FogEnd         = 100000
-        Lighting.GlobalShadows  = false
-        Lighting.Ambient        = Color3.fromRGB(255,255,255)
-        Lighting.OutdoorAmbient = Color3.fromRGB(255,255,255)
-    else
-        Lighting.Brightness     = 1
-        Lighting.ClockTime      = 10
-        Lighting.GlobalShadows  = true
-        Lighting.Ambient        = Color3.fromRGB(127,127,127)
-        Lighting.OutdoorAmbient = Color3.fromRGB(127,127,127)
-    end
-end
-
--- ══════════════════════════════════
--- FPS BOOST
--- ══════════════════════════════════
-local function SetFPSBoost(state)
-    if state then
-        for _, obj in pairs(WS:GetDescendants()) do
-            if obj:IsA("ParticleEmitter") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") then
-                obj.Enabled = false
-            end
-            if obj:IsA("BasePart") then
-                obj.CastShadow = false
-            end
-        end
-        Lighting.GlobalShadows = false
-        settings().Rendering.QualityLevel = 1
-    else
-        settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
-    end
-end
-
--- ══════════════════════════════════
--- AUTO RACE ROLL
--- ══════════════════════════════════
-local function DoRaceRoll()
-    FireRemote({"reroll","race","roll","randomize","raceroll"})
-end
-
--- ══════════════════════════════════
--- REDEEM ALL CODES
--- ══════════════════════════════════
-local CODES = {
-    "RELEASE", "SORRYFORBUG", "VietNamRPG",
-    -- add more as they release
+--============================================= UI
+local COL = {
+	bg = Color3.fromRGB(16,16,20), panel = Color3.fromRGB(24,24,30), line = Color3.fromRGB(44,44,54),
+	on = Color3.fromRGB(88,170,110), off = Color3.fromRGB(52,52,62),
+	text = Color3.fromRGB(232,232,240), dim = Color3.fromRGB(150,150,165), gold = Color3.fromRGB(200,165,90),
 }
-local function RedeemAllCodes()
-    for _, code in pairs(CODES) do
-        FireRemote({"code","redeem","reward","gift"}, code)
-        task.wait(0.5)
-    end
-end
+local gui = Instance.new("ScreenGui")
+gui.Name = "EldforgeFarm"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+state.gui = gui
 
--- ══════════════════════════════════
--- TP BACK ON DEATH
--- ══════════════════════════════════
-lp.CharacterAdded:Connect(function(c)
-    char = c
-    task.wait(1)
-    if cfg.TPBackOnDeath then
-        local hrp = c:WaitForChild("HumanoidRootPart")
-        hrp.CFrame = CFrame.new(deathPos)
-    end
-    farmStatus.mode = "Respawned"
-    SendWebhook(WEBHOOKS.Death, "💀 DIED", "Respawned at " .. tostring(deathPos), 16711680)
-end)
-
-lp.CharacterRemoving:Connect(function(c)
-    local hrp = c:FindFirstChild("HumanoidRootPart")
-    if hrp then deathPos = hrp.Position end
-end)
-
--- ══════════════════════════════════
--- AUTO FISH LOOP
--- ══════════════════════════════════
-local fishTimer = 0
-RunService.Heartbeat:Connect(function()
-    if cfg.AutoFish and tick() - fishTimer > math.random(5,12) then
-        fishTimer = tick()
-        pcall(DoFish)
-    end
-    if cfg.AutoSellFish and tick() - fishTimer > 60 then
-        pcall(DoSellFish)
-    end
-    if cfg.AutoGuildHunts then pcall(DoGuildHunts) end
-    if cfg.AutoJobBoard   then pcall(DoJobBoard)   end
-end)
-
--- ══════════════════════════════════
--- WORLD ESP SCAN (NPC, Ore, Tree, Herb, Chest)
--- ══════════════════════════════════
-local espScanTimer = 0
-RunService.Heartbeat:Connect(function()
-    if tick() - espScanTimer < 3 then return end
-    espScanTimer = tick()
-
-    if cfg.MobESP or cfg.BossESP or cfg.NPCEP then
-        for _, obj in pairs(WS:GetDescendants()) do
-            if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
-                if not obj:FindFirstAncestorOfClass("Players") then
-                    local n = obj.Name:lower()
-                    local isBoss = IsBoss(obj)
-                    if cfg.BossESP and isBoss then
-                        WorldESPTag(obj, "[BOSS] "..obj.Name, Color3.fromRGB(255,50,50))
-                    elseif cfg.MobESP and not isBoss then
-                        WorldESPTag(obj, "[MOB] "..obj.Name, Color3.fromRGB(255,165,0))
-                    end
-                end
-            end
-        end
-    end
-
-    if cfg.OreESP or cfg.TreeESP or cfg.HerbESP or cfg.ChestESP then
-        for _, obj in pairs(WS:GetDescendants()) do
-            local n = obj.Name:lower()
-            if cfg.OreESP and (n:find("ore") or n:find("vein") or n:find("crystal") or n:find("gem")) then
-                ObjectESPTag(obj, "[ORE] "..obj.Name, Color3.fromRGB(100,220,255))
-            end
-            if cfg.TreeESP and (n:find("tree") or n:find("log") or n:find("lumber")) then
-                ObjectESPTag(obj, "[TREE] "..obj.Name, Color3.fromRGB(80,255,80))
-            end
-            if cfg.HerbESP and (n:find("herb") or n:find("flower") or n:find("plant") or n:find("mushroom")) then
-                ObjectESPTag(obj, "[HERB] "..obj.Name, Color3.fromRGB(180,255,100))
-            end
-            if cfg.ChestESP and (n:find("chest") or n:find("treasure") or n:find("loot")) then
-                ObjectESPTag(obj, "[CHEST] "..obj.Name, Color3.fromRGB(255,215,0))
-            end
-        end
-    end
-end)
-
--- ══════════════════════════════════
--- GUI BUILDER
--- ══════════════════════════════════
-local guiParent = (function()
-    if syn and syn.protect_gui then
-        local g = Instance.new("ScreenGui")
-        syn.protect_gui(g)
-        g.Parent = game.CoreGui
-        return g
-    elseif gethui then
-        return gethui()
-    elseif cloneref then
-        return cloneref(game:GetService("CoreGui"))
-    else
-        return lp.PlayerGui
-    end
-end)()
-
-local sg = Instance.new("ScreenGui", guiParent)
-sg.Name           = "EldforgeHub_v2"
-sg.ResetOnSpawn   = false
-sg.IgnoreGuiInset = true
-sg.DisplayOrder   = 999
-
--- Main Frame
-local main = Instance.new("Frame", sg)
-main.Size            = UDim2.new(0, 320, 0, 540)
-main.Position        = UDim2.new(0, 10, 0, 50)
-main.BackgroundColor3= Color3.fromRGB(10, 10, 16)
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(300, 470)
+main.Position = UDim2.new(0, 24, 0, 110)
+main.BackgroundColor3 = COL.bg
 main.BorderSizePixel = 0
-main.Active          = true
-main.Draggable       = true
+main.Active, main.Draggable = true, true
+main.Parent = gui
+local ms = Instance.new("UIStroke", main); ms.Color = COL.line
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
 
-local function AddCorner(p, r) local c = Instance.new("UICorner",p) c.CornerRadius = UDim.new(0,r or 8) end
-AddCorner(main)
-
--- Header
-local header = Instance.new("Frame", main)
-header.Size            = UDim2.new(1,0,0,38)
-header.BackgroundColor3= Color3.fromRGB(20,20,36)
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundColor3 = COL.panel
 header.BorderSizePixel = 0
-AddCorner(header)
+header.Parent = main
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
 
-local hTitle = Instance.new("TextLabel", header)
-hTitle.Size      = UDim2.new(1,-50,1,0)
-hTitle.Position  = UDim2.new(0,10,0,0)
-hTitle.BackgroundTransparency = 1
-hTitle.Text      = "⚔ ELDFORGE MEGA HUB v2.0"
-hTitle.TextColor3= Color3.fromRGB(200,160,255)
-hTitle.Font      = Enum.Font.GothamBold
-hTitle.TextSize  = 14
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 1, 0); title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1; title.Font = Enum.Font.GothamBold; title.TextSize = 12
+title.TextXAlignment = Enum.TextXAlignment.Left; title.TextColor3 = COL.text
+title.Text = "ELDFORGE  //  FARM  v2"; title.Parent = header
 
--- Tabs
-local TAB_NAMES = {"Combat","Farm","Move","ESP","World","Social","Auto","Safe"}
-local tabs = {}
-local pages = {}
-local activeTab = "Combat"
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(22, 22); close.Position = UDim2.new(1, -28, 0, 6)
+close.BackgroundColor3 = COL.off; close.Text = "x"; close.Font = Enum.Font.GothamBold
+close.TextSize = 12; close.TextColor3 = COL.text; close.BorderSizePixel = 0
+close.Parent = header
+Instance.new("UICorner", close).CornerRadius = UDim.new(0, 4)
 
-local tabBar = Instance.new("Frame", main)
-tabBar.Size            = UDim2.new(1,0,0,30)
-tabBar.Position        = UDim2.new(0,0,0,40)
-tabBar.BackgroundColor3= Color3.fromRGB(14,14,22)
-tabBar.BorderSizePixel = 0
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -16, 0, 16); status.Position = UDim2.fromOffset(8, 36)
+status.BackgroundTransparency = 1; status.Font = Enum.Font.Code; status.TextSize = 10
+status.TextXAlignment = Enum.TextXAlignment.Left; status.TextColor3 = COL.dim
+status.Text = "idle"; status.Parent = main
 
-local tabList = Instance.new("UIListLayout", tabBar)
-tabList.FillDirection = Enum.FillDirection.Horizontal
-tabList.SortOrder     = Enum.SortOrder.LayoutOrder
-tabList.Padding       = UDim.new(0,2)
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -16, 1, -62); scroll.Position = UDim2.fromOffset(8, 54)
+scroll.BackgroundTransparency = 1; scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3; scroll.ScrollBarImageColor3 = COL.line
+scroll.CanvasSize = UDim2.new(); scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = main
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 5); layout.SortOrder = Enum.SortOrder.LayoutOrder; layout.Parent = scroll
 
-for i, tname in pairs(TAB_NAMES) do
-    local tb = Instance.new("TextButton", tabBar)
-    tb.Size            = UDim2.new(0, 36, 1, -4)
-    tb.BackgroundColor3= Color3.fromRGB(22,22,38)
-    tb.TextColor3      = Color3.fromRGB(160,160,180)
-    tb.Font            = Enum.Font.Gotham
-    tb.TextSize        = 10
-    tb.Text            = tname
-    tb.BorderSizePixel = 0
-    AddCorner(tb, 4)
-    tabs[tname] = tb
-
-    local page = Instance.new("ScrollingFrame", main)
-    page.Size             = UDim2.new(1,-4,1,-78)
-    page.Position         = UDim2.new(0,2,0,72)
-    page.BackgroundTransparency = 1
-    page.ScrollBarThickness     = 3
-    page.CanvasSize       = UDim2.new(0,0,0,0)
-    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    page.Visible          = (tname == "Combat")
-    page.BorderSizePixel  = 0
-    local pl = Instance.new("UIListLayout", page)
-    pl.Padding   = UDim.new(0,4)
-    pl.SortOrder = Enum.SortOrder.LayoutOrder
-    local pp = Instance.new("UIPadding", page)
-    pp.PaddingLeft   = UDim.new(0,6)
-    pp.PaddingRight  = UDim.new(0,6)
-    pp.PaddingTop    = UDim.new(0,4)
-    pages[tname] = page
-
-    tb.MouseButton1Click:Connect(function()
-        for _, p in pairs(pages) do p.Visible = false end
-        for _, t in pairs(tabs)  do t.BackgroundColor3 = Color3.fromRGB(22,22,38) t.TextColor3 = Color3.fromRGB(160,160,180) end
-        page.Visible = true
-        tb.BackgroundColor3 = Color3.fromRGB(50,40,80)
-        tb.TextColor3       = Color3.fromRGB(220,180,255)
-        activeTab = tname
-    end)
-end
-tabs["Combat"].BackgroundColor3 = Color3.fromRGB(50,40,80)
-tabs["Combat"].TextColor3       = Color3.fromRGB(220,180,255)
-
--- Toggle factory
-local function Toggle(tabName, label, key, cb)
-    local page = pages[tabName]
-    local row  = Instance.new("Frame", page)
-    row.Size            = UDim2.new(1,0,0,32)
-    row.BackgroundColor3= Color3.fromRGB(18,18,28)
-    row.BorderSizePixel = 0
-    AddCorner(row, 6)
-    local lbl = Instance.new("TextLabel", row)
-    lbl.Size      = UDim2.new(1,-52,1,0)
-    lbl.Position  = UDim2.new(0,8,0,0)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3= Color3.fromRGB(200,200,220)
-    lbl.Font      = Enum.Font.Gotham
-    lbl.TextSize  = 12
-    lbl.Text      = label
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    local btn = Instance.new("TextButton", row)
-    btn.Size            = UDim2.new(0,42,0,22)
-    btn.Position        = UDim2.new(1,-48,0.5,-11)
-    btn.BackgroundColor3= Color3.fromRGB(50,25,25)
-    btn.TextColor3      = Color3.fromRGB(200,80,80)
-    btn.Font            = Enum.Font.GothamBold
-    btn.TextSize        = 10
-    btn.Text            = "OFF"
-    btn.BorderSizePixel = 0
-    AddCorner(btn, 4)
-    local state = false
-    btn.MouseButton1Click:Connect(function()
-        state = not state
-        cfg[key] = state
-        btn.Text            = state and "ON" or "OFF"
-        btn.TextColor3      = state and Color3.fromRGB(80,255,120) or Color3.fromRGB(200,80,80)
-        btn.BackgroundColor3= state and Color3.fromRGB(20,55,30) or Color3.fromRGB(50,25,25)
-        if cb then cb(state) end
-    end)
-    return btn
+local order = 0
+local function section(text)
+	order += 1
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, 0, 0, 18); l.BackgroundTransparency = 1
+	l.Font = Enum.Font.GothamBold; l.TextSize = 10
+	l.TextXAlignment = Enum.TextXAlignment.Left; l.TextColor3 = COL.dim
+	l.Text = string.upper(text); l.LayoutOrder = order; l.Parent = scroll
 end
 
-local function Label(tabName, text)
-    local page = pages[tabName]
-    local lbl  = Instance.new("TextLabel", page)
-    lbl.Size   = UDim2.new(1,0,0,20)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = Color3.fromRGB(140,120,200)
-    lbl.Font       = Enum.Font.GothamBold
-    lbl.TextSize   = 11
-    lbl.Text       = "— " .. text .. " —"
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
+local function toggle(text, default, cb)
+	order += 1
+	local row = Instance.new("TextButton")
+	row.Size = UDim2.new(1, 0, 0, 26); row.BackgroundColor3 = COL.panel
+	row.BorderSizePixel = 0; row.AutoButtonColor = false; row.Text = ""
+	row.LayoutOrder = order; row.Parent = scroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -56, 1, 0); l.Position = UDim2.fromOffset(9, 0)
+	l.BackgroundTransparency = 1; l.Font = Enum.Font.Gotham; l.TextSize = 12
+	l.TextXAlignment = Enum.TextXAlignment.Left; l.TextColor3 = COL.text
+	l.Text = text; l.Parent = row
+	local pill = Instance.new("Frame")
+	pill.Size = UDim2.fromOffset(34, 16); pill.Position = UDim2.new(1, -42, 0.5, -8)
+	pill.BackgroundColor3 = default and COL.on or COL.off; pill.BorderSizePixel = 0; pill.Parent = row
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(12, 12)
+	knob.Position = default and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2)
+	knob.BackgroundColor3 = Color3.fromRGB(235, 235, 240); knob.BorderSizePixel = 0; knob.Parent = pill
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+	local value = default
+	row.MouseButton1Click:Connect(function()
+		value = not value
+		pill.BackgroundColor3 = value and COL.on or COL.off
+		Tween:Create(knob, TweenInfo.new(0.12), {
+			Position = value and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2) }):Play()
+		cb(value)
+	end)
+	if default then cb(true) end
 end
 
--- ── COMBAT TAB ──
-Label("Combat","Kill")
-Toggle("Combat","Kill Aura",          "KillAura")
-Toggle("Combat","Insta Kill",         "InstaKill")
-Toggle("Combat","Auto Skills",        "AutoSkills")
-Toggle("Combat","Auto Weapon Art",    "AutoWeaponArt")
-Toggle("Combat","Hitbox Expand",      "HitboxExpand", function(s) ExpandHitboxes(s) end)
+local function numRow(text, default, cb)
+	order += 1
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 26); row.BackgroundColor3 = COL.panel
+	row.BorderSizePixel = 0; row.LayoutOrder = order; row.Parent = scroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -70, 1, 0); l.Position = UDim2.fromOffset(9, 0)
+	l.BackgroundTransparency = 1; l.Font = Enum.Font.Gotham; l.TextSize = 12
+	l.TextXAlignment = Enum.TextXAlignment.Left; l.TextColor3 = COL.text
+	l.Text = text; l.Parent = row
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.fromOffset(54, 18); box.Position = UDim2.new(1, -62, 0.5, -9)
+	box.BackgroundColor3 = COL.bg; box.BorderSizePixel = 0; box.Font = Enum.Font.Gotham
+	box.TextSize = 11; box.TextColor3 = COL.text; box.Text = tostring(default)
+	box.ClearTextOnFocus = false; box.Parent = row
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
+	box.FocusLost:Connect(function()
+		local n = tonumber(box.Text)
+		if n then cb(n) else box.Text = tostring(default) end
+	end)
+end
 
-Label("Combat","Parry AI")
-Toggle("Combat","Auto Parry (Players)","AutoParryPlayers")
-Toggle("Combat","Auto Parry (Mobs)",   "AutoParryMobs")
-Toggle("Combat","Auto Parry (Bosses)", "AutoParryBosses")
-Toggle("Combat","Dodge Unblockables",  "DodgeUnblockables")
-Toggle("Combat","Auto Punish",         "AutoPunish")
-Toggle("Combat","Auto Learn Timings",  "AutoLearnTimings")
-Toggle("Combat","Parry Builder",       "ParryBuilder")
-Toggle("Combat","Hitbox Viewer",       "HitboxExpand")
+section("target tier")
+local tierRow = Instance.new("Frame")
+order += 1
+tierRow.Size = UDim2.new(1, 0, 0, 22); tierRow.BackgroundTransparency = 1
+tierRow.LayoutOrder = order; tierRow.Parent = scroll
+local trLayout = Instance.new("UIListLayout", tierRow)
+trLayout.FillDirection = Enum.FillDirection.Horizontal
+trLayout.Padding = UDim.new(0, 4)
+local tierBtns = {}
+for i, t in ipairs(TIERS) do
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(54, 22); b.BackgroundColor3 = i == 1 and COL.on or COL.off
+	b.BorderSizePixel = 0; b.Font = Enum.Font.Gotham; b.TextSize = 10
+	b.TextColor3 = COL.text; b.Text = t.label; b.Parent = tierRow
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+	b.MouseButton1Click:Connect(function()
+		local idx = table.find(state.tiers, i)
+		if idx then
+			if #state.tiers > 1 then table.remove(state.tiers, idx) end
+		else
+			table.insert(state.tiers, i)
+		end
+		b.BackgroundColor3 = table.find(state.tiers, i) and COL.on or COL.off
+		notify("Tier", "Now farming: " .. table.concat((function()
+			local z = {}
+			for _, x in ipairs(state.tiers) do z[#z + 1] = TIERS[x].zone end
+			return z
+		end)(), ", "))
+	end)
+	tierBtns[i] = b
+end
+toggle("Include bosses", false, function(v) state.includeBosses = v end)
+toggle("Boss priority", true, function(v) state.preferBoss = v end)
 
--- ── FARM TAB ──
-Label("Farm","Boss")
-Toggle("Farm","Boss Farm",          "BossFarm")
-Toggle("Farm","Boss Hopping",       "BossHopping")
-Toggle("Farm","Boss Timers",        "BossTimers")
-Toggle("Farm","Auto Boss Bounty",   "AutoBossBounty")
-Label("Farm","Loot")
-Toggle("Farm","Chest Farm",         "ChestFarm")
-Toggle("Farm","Mob Farm",           "MobFarm")
-Toggle("Farm","Priority Farming",   "PriorityFarming")
-Label("Farm","Guild/Jobs")
-Toggle("Farm","Auto Guild Hunts",   "AutoGuildHunts")
-Toggle("Farm","Auto Job Board",     "AutoJobBoard")
-Toggle("Farm","Auto Rank Trials",   "AutoRankTrials")
-Label("Farm","Recovery")
-Toggle("Farm","Auto Heal Recovery", "AutoHealRecovery")
-Toggle("Farm","Farming Breaks",     "FarmBreaks")
-
--- ── MOVE TAB ──
-Label("Move","Movement")
-Toggle("Move","Fly",             "Fly",           function(s) SetFly(s)  end)
-Toggle("Move","Speed Hack",      "SpeedHack")
-Toggle("Move","Infinite Jump",   "InfiniteJump")
-Toggle("Move","Bunny Hop",       "BunnyHop")
-Toggle("Move","Noclip",          "Noclip",        function(s) SetNoclip(s) end)
-Toggle("Move","No Dash Cooldown","NoDashCooldown")
-Label("Move","Anti")
-Toggle("Move","No Fall Damage",  "NoFallDamage")
-Toggle("Move","No Stun",         "NoStun")
-Toggle("Move","No Slow",         "NoSlow")
-Toggle("Move","Anti Ragdoll",    "AntiRagdoll")
-Toggle("Move","Anti Knockback",  "AntiKnockback")
-Toggle("Move","Anti Void",       "AntiVoid")
-Toggle("Move","Anti Fling",      "AntiFling")
-Label("Move","Death")
-Toggle("Move","Auto Respawn",    "AutoRespawn")
-Toggle("Move","TP Back on Death","TPBackOnDeath")
-
--- ── ESP TAB ──
-Label("ESP","Players/Mobs")
-Toggle("ESP","Player ESP",       "PlayerESP")
-Toggle("ESP","Mob ESP",          "MobESP",   function(s) if not s then ClearWorldESP() end end)
-Toggle("ESP","Boss ESP",         "BossESP")
-Toggle("ESP","NPC ESP",          "NPCEP")
-Label("ESP","World Objects")
-Toggle("ESP","Ore ESP",          "OreESP")
-Toggle("ESP","Tree ESP",         "TreeESP")
-Toggle("ESP","Herb ESP",         "HerbESP")
-Toggle("ESP","Chest ESP",        "ChestESP")
-
--- ── WORLD TAB ──
-Label("World","Vision")
-Toggle("World","Fullbright",     "Fullbright",  function(s) SetFullBright(s) end)
-Toggle("World","X-Ray",          "Xray",        function(s) SetXray(s)       end)
-Toggle("World","Free Cam",       "FreeCam",     function(s) SetFreeCam(s)    end)
-Toggle("World","Click TP",       "ClickTP",     function(s) clickTPActive = s end)
-Label("World","Profession")
-Toggle("World","Auto Gather Herbs",    "AutoGatherHerbs")
-Toggle("World","Auto Chop Trees",      "AutoChopTrees")
-Toggle("World","Auto Mine",            "AutoMine")
-Toggle("World","Auto Equip Best Tool", "AutoEquipBestTool")
-Toggle("World","Learn All Professions","LearnAllProf")
-Label("World","Fishing")
-Toggle("World","Auto Fish",       "AutoFish")
-Toggle("World","Auto Sell Fish",  "AutoSellFish")
-Toggle("World","Auto Buy Rod",    "AutoBuyRod")
-Toggle("World","Auto Restock Bait","AutoRestockBait")
-
--- ── SOCIAL TAB ──
-Label("Social","Players")
-Toggle("Social","Spectate Mode",   "Spectate")
-Toggle("Social","Nearby Alerts",   "NearbyAlerts")
--- fling button
-local flingRow = Instance.new("Frame", pages["Social"])
-flingRow.Size = UDim2.new(1,0,0,32)
-flingRow.BackgroundColor3 = Color3.fromRGB(18,18,28)
-flingRow.BorderSizePixel = 0
-AddCorner(flingRow, 6)
-local flingInput = Instance.new("TextBox", flingRow)
-flingInput.Size = UDim2.new(0.6,0,1,0)
-flingInput.BackgroundColor3 = Color3.fromRGB(25,25,40)
-flingInput.TextColor3 = Color3.fromRGB(200,200,220)
-flingInput.PlaceholderText = "Player name"
-flingInput.Font = Enum.Font.Gotham
-flingInput.TextSize = 12
-flingInput.BorderSizePixel = 0
-AddCorner(flingInput, 4)
-local flingBtn = Instance.new("TextButton", flingRow)
-flingBtn.Size = UDim2.new(0.38,0,0.8,0)
-flingBtn.Position = UDim2.new(0.61,0,0.1,0)
-flingBtn.BackgroundColor3 = Color3.fromRGB(80,20,20)
-flingBtn.TextColor3 = Color3.fromRGB(255,100,100)
-flingBtn.Font = Enum.Font.GothamBold
-flingBtn.TextSize = 11
-flingBtn.Text = "FLING"
-flingBtn.BorderSizePixel = 0
-AddCorner(flingBtn, 4)
-flingBtn.MouseButton1Click:Connect(function()
-    FlingPlayer(flingInput.Text)
+order += 1
+local customBox = Instance.new("TextBox")
+customBox.Size = UDim2.new(1, 0, 0, 24); customBox.BackgroundColor3 = COL.panel
+customBox.BorderSizePixel = 0; customBox.Font = Enum.Font.Gotham; customBox.TextSize = 11
+customBox.PlaceholderText = "custom targets, comma separated"
+customBox.TextColor3 = COL.text; customBox.PlaceholderColor3 = COL.dim
+customBox.Text = ""; customBox.LayoutOrder = order; customBox.Parent = scroll
+Instance.new("UICorner", customBox).CornerRadius = UDim.new(0, 5)
+customBox.FocusLost:Connect(function()
+	state.custom = {}
+	for name in string.gmatch(string.lower(customBox.Text), "[^,]+") do
+		local trimmed = string.match(name, "^%s*(.-)%s*$")
+		if #trimmed > 0 then table.insert(state.custom, trimmed) end
+	end
+	notify("Custom", #state.custom > 0 and (#state.custom .. " target(s) set") or "Cleared, using tiers")
 end)
 
--- Follow/Orbit boxes
-local function SocialInput(tabName, labelText, cfgKey)
-    local row = Instance.new("Frame", pages[tabName])
-    row.Size = UDim2.new(1,0,0,32)
-    row.BackgroundColor3 = Color3.fromRGB(18,18,28)
-    row.BorderSizePixel = 0
-    AddCorner(row, 6)
-    local lbl = Instance.new("TextLabel", row)
-    lbl.Size = UDim2.new(0.4,0,1,0)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3 = Color3.fromRGB(180,180,200)
-    lbl.Font = Enum.Font.Gotham
-    lbl.TextSize = 11
-    lbl.Text = labelText
-    local box = Instance.new("TextBox", row)
-    box.Size = UDim2.new(0.58,0,0.8,0)
-    box.Position = UDim2.new(0.41,0,0.1,0)
-    box.BackgroundColor3 = Color3.fromRGB(25,25,40)
-    box.TextColor3 = Color3.fromRGB(200,200,220)
-    box.PlaceholderText = "Name"
-    box.Font = Enum.Font.Gotham
-    box.TextSize = 11
-    box.BorderSizePixel = 0
-    AddCorner(box, 4)
-    box.FocusLost:Connect(function() cfg[cfgKey] = box.Text end)
+section("combat")
+toggle("Auto attack", false, function(v) state.attack = v end)
+numRow("Range (studs)", 250, function(n) state.attackRange = n end)
+numRow("Delay (s)", 0.14, function(n) state.attackDelay = n end)
+
+section("world")
+toggle("Auto collect", false, function(v) state.collect = v end)
+toggle("Auto quest", false, function(v) state.quest = v end)
+
+section("esp")
+toggle("Mobs", false, function(v) state.espMobs = v end)
+toggle("Nodes / loot", false, function(v) state.espLoot = v end)
+toggle("Players", false, function(v) state.espPlayers = v end)
+
+section("misc")
+toggle("Walk instead of blink", false, function(v) state.blink = not v end)
+toggle("Anti-AFK", true, function(v) state.antiafk = v end)
+
+section("debug")
+local function mkBtn(text, fn)
+	order += 1
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 22); b.BackgroundColor3 = COL.panel
+	b.BorderSizePixel = 0; b.Font = Enum.Font.Gotham; b.TextSize = 11
+	b.TextColor3 = COL.dim; b.Text = text; b.LayoutOrder = order; b.Parent = scroll
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+	b.MouseButton1Click:Connect(fn)
 end
-
-SocialInput("Social","Follow Player","FollowTarget")
-SocialInput("Social","Orbit Player", "OrbitTarget")
-SocialInput("Social","Attach Player","AttachTarget")
-
--- ── AUTO TAB ──
-Label("Auto","Game Auto")
-Toggle("Auto","Auto Play",           "AutoPlay")
-Toggle("Auto","Auto Race Roll",      "AutoRaceRoll")
-Toggle("Auto","Auto Rejoin",         "AutoRejoin")
-Toggle("Auto","Anti AFK",            "AntiAFK")
-Toggle("Auto","Auto Private Server", "AutoPrivServer")
-local redeemBtn = Instance.new("TextButton", pages["Auto"])
-redeemBtn.Size = UDim2.new(1,0,0,32)
-redeemBtn.BackgroundColor3 = Color3.fromRGB(30,50,30)
-redeemBtn.TextColor3 = Color3.fromRGB(100,255,120)
-redeemBtn.Font = Enum.Font.GothamBold
-redeemBtn.TextSize = 12
-redeemBtn.Text = "REDEEM ALL CODES"
-redeemBtn.BorderSizePixel = 0
-AddCorner(redeemBtn, 6)
-redeemBtn.MouseButton1Click:Connect(RedeemAllCodes)
-
--- ── SAFE TAB ──
-Label("Safe","Detection")
-Toggle("Safe","Staff Detection",    "StaffDetect")
-Toggle("Safe","Auto Retreat",       "AutoRetreat")
-Toggle("Safe","Block Movement Logs","BlockMoveLogs")
-Toggle("Safe","FPS Boost",          "FPSBoost",    function(s) SetFPSBoost(s) end)
-Toggle("Safe","Nearby Player Alert","NearbyAlerts")
-
--- ══════════════════════════════════
--- FARM STATUS WINDOW
--- ══════════════════════════════════
-local statusWin = Instance.new("Frame", sg)
-statusWin.Size            = UDim2.new(0,220,0,90)
-statusWin.Position        = UDim2.new(1,-230,1,-100)
-statusWin.BackgroundColor3= Color3.fromRGB(10,10,16)
-statusWin.BorderSizePixel = 0
-statusWin.Active          = true
-statusWin.Draggable       = true
-AddCorner(statusWin)
-
-local sTitle = Instance.new("TextLabel", statusWin)
-sTitle.Size = UDim2.new(1,0,0,20)
-sTitle.BackgroundColor3 = Color3.fromRGB(20,20,36)
-sTitle.TextColor3 = Color3.fromRGB(200,160,255)
-sTitle.Font = Enum.Font.GothamBold
-sTitle.TextSize = 11
-sTitle.Text = "⚡ FARM STATUS"
-sTitle.BorderSizePixel = 0
-AddCorner(sTitle)
-
-local sMode   = Instance.new("TextLabel", statusWin)
-local sTarget = Instance.new("TextLabel", statusWin)
-local sKills  = Instance.new("TextLabel", statusWin)
-
-for i, v in pairs({
-    {sMode,   "Mode: Idle"},
-    {sTarget, "Target: None"},
-    {sKills,  "K:0 | D:0"},
-}) do
-    v[1].Size = UDim2.new(1,-8,0,18)
-    v[1].Position = UDim2.new(0,4,0,18+(i-1)*21)
-    v[1].BackgroundTransparency = 1
-    v[1].TextColor3 = Color3.fromRGB(180,220,180)
-    v[1].Font = Enum.Font.Gotham
-    v[1].TextSize = 11
-    v[1].Text = v[2]
-    v[1].TextXAlignment = Enum.TextXAlignment.Left
-end
-
-RunService.Heartbeat:Connect(function()
-    sMode.Text   = "Mode: "   .. farmStatus.mode
-    sTarget.Text = "Target: " .. farmStatus.target
-    sKills.Text  = "K:" .. farmStatus.kills .. " | D:" .. farmStatus.drops
+mkBtn("Dump humanoid names", function()
+	local hrp = getHRP()
+	local seen = {}
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("Humanoid") and d.Parent and d.Parent:IsA("Model") and d.Parent ~= LP.Character then
+			local n = d.Parent.Name
+			if not seen[n] then
+				seen[n] = true
+				local p = d.Parent:FindFirstChild("HumanoidRootPart")
+				print(string.format("[Mob] %s  hp=%d  dist=%s", n, d.Health,
+					(hrp and p) and tostring(math.floor(dist(p.Position, hrp.Position))) or "?"))
+			end
+		end
+	end
+	notify("Dump", "Humanoid names printed to console.")
+end)
+mkBtn("Dump prompt names", function()
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("ProximityPrompt") then
+			print(string.format("[Prompt] %s | %s | %s", d.Parent and d.Parent.Name or "?", d.ActionText, d.ObjectText))
+		end
+	end
+	notify("Dump", "Prompt names printed to console.")
 end)
 
--- ══════════════════════════════════
--- INSTANT PROMPTS
--- ══════════════════════════════════
-if cfg.InstantPrompts then
-    for _, obj in pairs(WS:GetDescendants()) do
-        if obj:IsA("ProximityPrompt") then
-            obj.HoldDuration = 0
-        end
-    end
-    WS.DescendantAdded:Connect(function(obj)
-        if obj:IsA("ProximityPrompt") then obj.HoldDuration = 0 end
-    end)
-end
+close.MouseButton1Click:Connect(function() gui.Enabled = false end)
+state.keybinds.menu = Enum.KeyCode.RightShift
+UIS.InputBegan:Connect(function(i, gp)
+	if not gp and i.KeyCode == state.keybinds.menu then gui.Enabled = not gui.Enabled end
+end)
 
-print("[EldforgeHub v2.0] ✓ all systems loaded. oil up 6767 gng.")
+--============================================= boot
+LP.Idled:Connect(function()
+	if state.antiafk then
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end
+end)
+RunService.RenderStepped:Connect(function() if Drawing then pcall(drawESP) end end)
+
+task.spawn(function()
+	while state.scanning do
+		status.Text = string.format("mobs %d | nodes %d | quests %d | %s",
+			#state.mobs, #state.loot, #state.quests, state.attack and "ATTACKING" or "idle")
+		task.wait(0.4)
+	end
+end)
+task.spawn(scan)
+task.spawn(attackLoop)
+task.spawn(collectLoop)
+task.spawn(questLoop)
+notify("Loaded", "Right Shift toggles the menu.", Color3.fromRGB(120, 180, 240))
+
+getgenv().EldforgeFarm = {
+	state = state, config = CONFIG,
+	Destroy = function()
+		state.scanning = false
+		for _, e in pairs(pool) do pcall(function() e.box:Remove(); e.txt:Remove() end) end
+		gui:Destroy()
+		getgenv().EldforgeFarm = nil
+	end,
+}
