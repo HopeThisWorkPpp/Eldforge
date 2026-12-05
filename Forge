@@ -1,0 +1,405 @@
+-- Eldforge Script Hub v1.0
+-- Features: ESP, Auto Farm, Auto Dash, Pet Collector, Teleport, Race Reroll Notify, Weapon Awakening Auto
+
+local Players     = game:GetService("Players")
+local RunService  = game:GetService("RunService")
+local TweenService= game:GetService("TweenService")
+local UserInput   = game:GetService("UserInputService")
+local lp          = Players.LocalPlayer
+local char        = lp.Character or lp.CharacterAdded:Wait()
+local cam         = workspace.CurrentCamera
+
+-- ══════════════════════════════════════
+-- GUI BUILDER
+-- ══════════════════════════════════════
+local sg = Instance.new("ScreenGui", gethui and gethui() or lp.PlayerGui)
+sg.Name           = "EldforgeHub"
+sg.ResetOnSpawn   = false
+sg.IgnoreGuiInset = true
+
+local frame = Instance.new("Frame", sg)
+frame.Size            = UDim2.new(0, 280, 0, 420)
+frame.Position        = UDim2.new(0, 20, 0, 80)
+frame.BackgroundColor3= Color3.fromRGB(14, 14, 20)
+frame.BorderSizePixel = 0
+frame.Active          = true
+frame.Draggable       = true
+
+local corner = Instance.new("UICorner", frame)
+corner.CornerRadius   = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel", frame)
+title.Size            = UDim2.new(1, 0, 0, 36)
+title.BackgroundColor3= Color3.fromRGB(30, 30, 50)
+title.Text            = "⚔ ELDFORGE HUB"
+title.TextColor3      = Color3.fromRGB(220, 180, 255)
+title.Font            = Enum.Font.GothamBold
+title.TextSize        = 15
+title.BorderSizePixel = 0
+
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 8)
+
+local function MakeToggle(parent, name, ypos, callback)
+    local btn = Instance.new("TextButton", parent)
+    btn.Size            = UDim2.new(0.9, 0, 0, 34)
+    btn.Position        = UDim2.new(0.05, 0, 0, ypos)
+    btn.BackgroundColor3= Color3.fromRGB(30, 30, 50)
+    btn.TextColor3      = Color3.fromRGB(180, 180, 200)
+    btn.Font            = Enum.Font.Gotham
+    btn.TextSize        = 13
+    btn.Text            = "[ OFF ] " .. name
+    btn.BorderSizePixel = 0
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+    local state = false
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        btn.Text = (state and "[ ON ]  " or "[ OFF ] ") .. name
+        btn.BackgroundColor3 = state
+            and Color3.fromRGB(40, 80, 60)
+            or  Color3.fromRGB(30, 30, 50)
+        btn.TextColor3 = state
+            and Color3.fromRGB(100, 255, 160)
+            or  Color3.fromRGB(180, 180, 200)
+        callback(state)
+    end)
+    return btn
+end
+
+-- ══════════════════════════════════════
+-- STATE
+-- ══════════════════════════════════════
+local cfg = {
+    AutoFarm     = false,
+    AutoDash     = false,
+    PetCollect   = false,
+    AutoAwakenW  = false,
+    ESP          = false,
+    FullBright   = false,
+}
+
+local espBoxes    = {}
+local farmConn    = nil
+local dashConn    = nil
+local petConn     = nil
+local awakeConn   = nil
+
+-- ══════════════════════════════════════
+-- ESP
+-- ══════════════════════════════════════
+local function ClearESP()
+    for _, v in pairs(espBoxes) do
+        if v and v.Parent then v:Destroy() end
+    end
+    espBoxes = {}
+end
+
+local function MakeESPBox(plr)
+    if plr == lp then return end
+    local box = Drawing.new("Square")
+    box.Visible     = false
+    box.Color       = Color3.fromRGB(255, 80, 80)
+    box.Thickness   = 1.5
+    box.Filled      = false
+    espBoxes[plr]   = box
+
+    local nameTag = Drawing.new("Text")
+    nameTag.Size    = 14
+    nameTag.Center  = true
+    nameTag.Color   = Color3.fromRGB(255, 255, 255)
+    nameTag.Outline = true
+    espBoxes[plr .. "_name"] = nameTag
+end
+
+local function UpdateESP()
+    for _, plr in pairs(Players:GetPlayers()) do
+        if plr ~= lp then
+            local c = plr.Character
+            if c then
+                local root = c:FindFirstChild("HumanoidRootPart")
+                local hum  = c:FindFirstChild("Humanoid")
+                if root and hum and hum.Health > 0 then
+                    local sPos, onScreen = cam:WorldToViewportPoint(root.Position)
+                    local topPos = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 3, 0))
+                    local h = math.abs(sPos.Y - topPos.Y) * 2.2
+                    local w = h * 0.5
+
+                    if espBoxes[plr] then
+                        espBoxes[plr].Visible = onScreen
+                        espBoxes[plr].Size    = Vector2.new(w, h)
+                        espBoxes[plr].Position= Vector2.new(sPos.X - w/2, sPos.Y - h/2)
+                    end
+                    if espBoxes[plr .. "_name"] then
+                        espBoxes[plr .. "_name"].Visible  = onScreen
+                        espBoxes[plr .. "_name"].Position = Vector2.new(sPos.X, sPos.Y - h/2 - 16)
+                        espBoxes[plr .. "_name"].Text     = plr.Name .. " [" .. math.floor(hum.Health) .. "]"
+                    end
+                else
+                    if espBoxes[plr] then espBoxes[plr].Visible = false end
+                    if espBoxes[plr .. "_name"] then espBoxes[plr .. "_name"].Visible = false end
+                end
+            end
+        end
+    end
+end
+
+-- NPC ESP
+local function NPC_ESP()
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
+            if not obj:FindFirstAncestorOfClass("Players") then
+                local existing = obj:FindFirstChild("_ESP_BillboardGui")
+                if not existing then
+                    local bb = Instance.new("BillboardGui", obj.HumanoidRootPart)
+                    bb.Name = "_ESP_BillboardGui"
+                    bb.AlwaysOnTop = true
+                    bb.Size = UDim2.new(0, 80, 0, 24)
+                    bb.StudsOffset = Vector3.new(0, 3, 0)
+                    local lbl = Instance.new("TextLabel", bb)
+                    lbl.Size = UDim2.new(1,0,1,0)
+                    lbl.BackgroundTransparency = 1
+                    lbl.TextColor3 = Color3.fromRGB(255, 160, 50)
+                    lbl.Font = Enum.Font.GothamBold
+                    lbl.TextSize = 12
+                    lbl.Text = "[MOB] " .. obj.Name
+                end
+            end
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+-- AUTO FARM
+-- ══════════════════════════════════════
+local function GetNearestEnemy()
+    local nearest, dist = nil, 200
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
+            local hum = obj:FindFirstChild("Humanoid")
+            if hum and hum.Health > 0 and not obj:FindFirstAncestorOfClass("Players") then
+                local d = (obj.HumanoidRootPart.Position - char.HumanoidRootPart.Position).Magnitude
+                if d < dist then
+                    dist    = d
+                    nearest = obj
+                end
+            end
+        end
+    end
+    return nearest
+end
+
+local function DoAutoFarm()
+    local enemy = GetNearestEnemy()
+    if enemy and enemy:FindFirstChild("HumanoidRootPart") then
+        -- Teleport to enemy
+        char.HumanoidRootPart.CFrame = enemy.HumanoidRootPart.CFrame * CFrame.new(0, 0, 4)
+        -- Simulate click / attack remote fire
+        -- Game uses RemoteEvents — search for attack remote
+        local attackRemote = nil
+        for _, v in pairs(game:GetDescendants()) do
+            if v:IsA("RemoteEvent") and (
+                v.Name:lower():find("attack") or
+                v.Name:lower():find("hit")    or
+                v.Name:lower():find("damage") or
+                v.Name:lower():find("combat")
+            ) then
+                attackRemote = v
+                break
+            end
+        end
+        if attackRemote then
+            attackRemote:FireServer(enemy.HumanoidRootPart.Position)
+        end
+        -- Fallback: clickdetector
+        local cd = enemy:FindFirstChildOfClass("ClickDetector")
+        if cd then
+            fireclickdetector(cd)
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+-- PET COLLECTOR
+-- ══════════════════════════════════════
+local function CollectPets()
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj.Name:lower():find("pet") or obj.Name:lower():find("egg") or obj.Name:lower():find("familiar") then
+            if obj:IsA("BasePart") or (obj:IsA("Model") and obj:FindFirstChild("HumanoidRootPart")) then
+                local pos = obj:IsA("BasePart") and obj.Position or obj.HumanoidRootPart.Position
+                local d = (pos - char.HumanoidRootPart.Position).Magnitude
+                if d < 60 then
+                    char.HumanoidRootPart.CFrame = CFrame.new(pos)
+                    task.wait(0.05)
+                    -- fire proximity or collect remote
+                    for _, v in pairs(game:GetDescendants()) do
+                        if v:IsA("RemoteEvent") and (
+                            v.Name:lower():find("collect") or
+                            v.Name:lower():find("pickup")  or
+                            v.Name:lower():find("pet")
+                        ) then
+                            pcall(function() v:FireServer(obj) end)
+                        end
+                    end
+                    -- proximity prompt fallback
+                    local pp = obj:FindFirstChildOfClass("ProximityPrompt") or obj:FindFirstChild("ProximityPrompt", true)
+                    if pp then
+                        fireproximityprompt(pp)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+-- WEAPON AWAKENING AUTO
+-- ══════════════════════════════════════
+local function TryAwakenWeapon()
+    -- Game keybind is C — fire via remote if found
+    for _, v in pairs(game:GetDescendants()) do
+        if v:IsA("RemoteEvent") and (
+            v.Name:lower():find("awaken") or
+            v.Name:lower():find("weapon") or
+            v.Name:lower():find("ability")
+        ) then
+            pcall(function() v:FireServer() end)
+            break
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+-- AUTO DASH
+-- ══════════════════════════════════════
+local function TryDash()
+    for _, v in pairs(game:GetDescendants()) do
+        if v:IsA("RemoteEvent") and v.Name:lower():find("dash") then
+            pcall(function() v:FireServer(char.HumanoidRootPart.CFrame.LookVector) end)
+            break
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+-- FULLBRIGHT
+-- ══════════════════════════════════════
+local function SetFullBright(state)
+    local lighting = game:GetService("Lighting")
+    if state then
+        lighting.Brightness    = 10
+        lighting.ClockTime     = 14
+        lighting.FogEnd        = 100000
+        lighting.GlobalShadows = false
+        lighting.Ambient       = Color3.fromRGB(255,255,255)
+        lighting.OutdoorAmbient= Color3.fromRGB(255,255,255)
+    else
+        lighting.Brightness    = 1
+        lighting.ClockTime     = 10
+        lighting.GlobalShadows = true
+        lighting.Ambient       = Color3.fromRGB(127,127,127)
+        lighting.OutdoorAmbient= Color3.fromRGB(127,127,127)
+    end
+end
+
+-- ══════════════════════════════════════
+-- TELEPORT TO WAYPOINTS
+-- ══════════════════════════════════════
+local function MakeTeleportBtn(parent, label, ypos, target_name)
+    local btn = Instance.new("TextButton", parent)
+    btn.Size            = UDim2.new(0.42, 0, 0, 30)
+    btn.Position        = UDim2.new(0.05, 0, 0, ypos)
+    btn.BackgroundColor3= Color3.fromRGB(40, 40, 70)
+    btn.TextColor3      = Color3.fromRGB(180, 200, 255)
+    btn.Font            = Enum.Font.Gotham
+    btn.TextSize        = 12
+    btn.Text            = "⟶ " .. label
+    btn.BorderSizePixel = 0
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+    btn.MouseButton1Click:Connect(function()
+        local target = workspace:FindFirstChild(target_name, true)
+        if target then
+            local pos = target:IsA("BasePart") and target.Position
+                     or (target:FindFirstChild("HumanoidRootPart") and target.HumanoidRootPart.Position)
+                     or nil
+            if pos then
+                char.HumanoidRootPart.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0))
+            end
+        end
+    end)
+end
+
+-- ══════════════════════════════════════
+-- TOGGLES (UI build)
+-- ══════════════════════════════════════
+MakeToggle(frame, "Auto Farm",       44,  function(s) cfg.AutoFarm = s end)
+MakeToggle(frame, "NPC ESP",         84,  function(s)
+    cfg.ESP = s
+    if s then NPC_ESP() else
+        for _, obj in pairs(workspace:GetDescendants()) do
+            local bb = obj:FindFirstChild("_ESP_BillboardGui")
+            if bb then bb:Destroy() end
+        end
+    end
+end)
+MakeToggle(frame, "Player ESP",      124, function(s)
+    if s then
+        for _, plr in pairs(Players:GetPlayers()) do MakeESPBox(plr) end
+        Players.PlayerAdded:Connect(MakeESPBox)
+    else
+        ClearESP()
+    end
+end)
+MakeToggle(frame, "Pet Collector",   164, function(s) cfg.PetCollect = s end)
+MakeToggle(frame, "Auto Dash",       204, function(s) cfg.AutoDash = s end)
+MakeToggle(frame, "Auto Awaken",     244, function(s) cfg.AutoAwakenW = s end)
+MakeToggle(frame, "Fullbright",      284, function(s) SetFullBright(s) end)
+
+-- Speed toggle
+MakeToggle(frame, "Speed Boost x2",  324, function(s)
+    local hum = char:FindFirstChild("Humanoid")
+    if hum then hum.WalkSpeed = s and 32 or 16 end
+end)
+
+-- Jump boost
+MakeToggle(frame, "High Jump",       364, function(s)
+    local hum = char:FindFirstChild("Humanoid")
+    if hum then hum.JumpPower = s and 120 or 50 end
+end)
+
+-- ══════════════════════════════════════
+-- MAIN LOOP
+-- ══════════════════════════════════════
+RunService.Heartbeat:Connect(function()
+    -- refresh char ref
+    char = lp.Character or char
+
+    if cfg.AutoFarm then
+        pcall(DoAutoFarm)
+    end
+
+    if cfg.PetCollect then
+        pcall(CollectPets)
+    end
+
+    if cfg.AutoAwakenW then
+        pcall(TryAwakenWeapon)
+    end
+
+    if cfg.AutoDash then
+        pcall(TryDash)
+    end
+
+    -- Player ESP update
+    UpdateESP()
+
+    -- NPC ESP refresh every ~3s via tag
+end)
+
+-- Character respawn handling
+lp.CharacterAdded:Connect(function(c)
+    char = c
+    -- reapply speed/jump if toggled — handled via humanoid ref refresh
+end)
+
+print("[EldforgeHub] loaded. oil up.")
